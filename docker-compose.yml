@@ -9,6 +9,9 @@ services:
       - "3000:3000"
     volumes:
       - ./front/:/app
+      # ホストの front/ には node_modules が無いため、イメージ内で npm install したものを使う
+      # (この行が無いと bind mount で隠れて「react-scripts: not found」になる)
+      - /app/node_modules
       - .env:/app/.env
     env_file:
       - ./.env
