@@ -46,6 +46,8 @@ services:
       # キャラクター音声対話 (feature/voiceCharacter) の接続先
       VOICEVOX_URL: "http://voicevox:50021"
       ASR_URL: "http://asr:8000"
+      # aivis プロファイルで aivisspeech を起動したときに使う (起動していなければ画面で「停止中」になる)
+      AIVIS_URL: "http://aivisspeech:10101"
 
   # 音声合成 (TTS) エンジン。公式 Docker イメージをそのまま使う
   voicevox:
@@ -54,6 +56,20 @@ services:
     ports:
       # 学習用に http://localhost:50021/docs で API ドキュメントを見られるようにする
       - "127.0.0.1:50021:50021"
+
+  # 声のカスタマイズ用 (ローカル専用・任意)。Style-Bert-VITS2 系の音声モデル (.aivmx) を使える
+  # VOICEVOX 互換 API なので、api からは同じ呼び方で使える
+  # 起動: docker compose --profile aivis up -d   (指定しなければ起動しない)
+  aivisspeech:
+    image: ghcr.io/aivis-project/aivisspeech-engine:cpu-latest
+    container_name: aivisspeech
+    profiles: ["aivis"]
+    ports:
+      - "127.0.0.1:10101:10101"
+    volumes:
+      # 音声モデルや設定の保存先 (named volume。コンテナ内のユーザーの権限で書き込めるようにする)
+      # コンテナ内のパスは公式 README の docker run 例に合わせている
+      - aivis_data:/home/user/.local/share/AivisSpeech-Engine-Dev
 
   # 音声認識 (ASR) サービス。faster-whisper を FastAPI で包んだ自作コンテナ
   asr:
@@ -94,3 +110,4 @@ services:
 volumes:
   db_data:
   asr_models:
+  aivis_data:

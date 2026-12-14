@@ -53,7 +53,7 @@ AVAILABLE_SERVICES = {
     'voice-character': {
         'id': 'voice-character',
         'name': 'キャラクター音声対話',
-        'description': '音声合成(TTS)と音声認識(ASR)で2次元キャラクターと会話。読み・アクセント・波形も確認できます',
+        'description': 'バーの店主「月城 鈴」と声で会話。音声合成(TTS)と音声認識(ASR)の中身も確認できます',
         'icon': '🎙',
         'path': '/service/voice-character',
         'tags': ['TTS', 'ASR', 'VOICEVOX', 'Whisper']

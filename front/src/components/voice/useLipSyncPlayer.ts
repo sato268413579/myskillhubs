@@ -2,11 +2,13 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { MouthShape, TimelineFrame, mouthAt } from "./lipsync";
 
 /**
- * WAV を再生しながら、タイムラインに合わせて口の形を更新するフック。
+ * WAV を再生しながら、タイムラインに合わせて口の形と再生位置を更新するフック。
+ * progress (0〜1) は台詞ウィンドウの文字送りに使う。
  */
 export function useLipSyncPlayer() {
   const [mouth, setMouth] = useState<MouthShape>("closed");
   const [playing, setPlaying] = useState(false);
+  const [progress, setProgress] = useState(0);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const rafRef = useRef<number | null>(null);
   const stopResolveRef = useRef<(() => void) | null>(null);
@@ -30,6 +32,8 @@ export function useLipSyncPlayer() {
   /** 再生が終わる (または stop される) と resolve する */
   const play = useCallback((audio: Blob, timeline: TimelineFrame[]): Promise<void> => {
     stop();
+    setProgress(0);
+    const total = timeline.length ? timeline[timeline.length - 1].end : 0;
     return new Promise((resolve, reject) => {
       const el = new Audio(URL.createObjectURL(audio));
       audioRef.current = el;
@@ -37,9 +41,14 @@ export function useLipSyncPlayer() {
 
       const tick = () => {
         setMouth(mouthAt(timeline, el.currentTime));
+        const duration = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : total;
+        if (duration > 0) setProgress(Math.min(1, el.currentTime / duration));
         rafRef.current = requestAnimationFrame(tick);
       };
-      el.onended = () => stop();
+      el.onended = () => {
+        setProgress(1);
+        stop();
+      };
       const fail = (e: unknown) => {
         stopResolveRef.current = null; // resolve ではなく reject で終わらせる
         stop();
@@ -55,5 +64,5 @@ export function useLipSyncPlayer() {
     });
   }, [stop]);
 
-  return { mouth, playing, play, stop };
+  return { mouth, playing, progress, play, stop };
 }

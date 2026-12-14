@@ -33,9 +33,49 @@ export interface AudioQuery {
   [key: string]: unknown;
 }
 
-export type QueryParams = Partial<Pick<AudioQuery,
-  "speedScale" | "pitchScale" | "intonationScale" | "volumeScale" |
-  "prePhonemeLength" | "postPhonemeLength" | "outputSamplingRate">>;
+export type ParamKey =
+  | "speedScale" | "pitchScale" | "intonationScale" | "volumeScale"
+  | "prePhonemeLength" | "postPhonemeLength";
+
+export type QueryParams = Partial<Record<ParamKey | "outputSamplingRate", number>>;
+
+/** 音声合成エンジン。aivis はローカルで AIVIS_URL を設定したときだけ使える */
+export type EngineId = "voicevox" | "aivis";
+
+/** 話す声の指定 (エンジン + 話者スタイル + パラメーター) */
+export interface VoiceSpec {
+  engine: EngineId;
+  speaker: number;
+  params?: QueryParams;
+}
+
+export type Emotion = "normal" | "smile" | "shy" | "sad" | "serious";
+
+export const EMOTION_LABELS: Record<Emotion, string> = {
+  normal: "ふだん",
+  smile: "微笑み",
+  shy: "照れ",
+  sad: "悲しみ",
+  serious: "真剣",
+};
+
+export interface VoiceProfile {
+  engine: EngineId;
+  speaker: number;
+  params: Record<ParamKey, number>;
+  emotion_speakers: Partial<Record<Emotion, number>>;
+}
+
+export interface CharacterInfo {
+  id: string;
+  name: string;
+  name_kana: string;
+  name_en: string;
+  catchphrase: string;
+  profile: Record<string, string>;
+  story: string;
+  greeting: string;
+}
 
 export interface AppliedRule {
   rule: string;
@@ -51,9 +91,16 @@ export interface SpeakerStyle {
   speaker_uuid?: string;
 }
 
+export interface EngineStatus {
+  ok: boolean;
+  label: string;
+  version?: string;
+  error?: string;
+}
+
 export interface VoiceHealth {
-  character: { id: string; name: string; profile: string };
-  voicevox: { ok: boolean; version?: string; error?: string };
+  character: CharacterInfo;
+  engines: Partial<Record<EngineId, EngineStatus>>;
   asr: { ok: boolean; model?: string; loaded?: boolean; load_error?: string | null; error?: string };
   llm: { enabled: boolean };
 }
@@ -111,6 +158,7 @@ export interface ChatTurn {
 
 export interface ChatReply {
   reply: string;
+  emotion: Emotion;
   source: "gemini" | "rule";
   elapsed_ms: number;
 }
@@ -133,13 +181,19 @@ async function parseJson<T>(res: Response): Promise<T> {
   return data as T;
 }
 
-function postJson(path: string, body: unknown): Promise<Response> {
+function send(method: "POST" | "PUT", path: string, body: unknown): Promise<Response> {
   return fetch(`${BASE}${path}`, {
-    method: "POST",
+    method,
     headers: { "Content-Type": "application/json" },
     credentials: "include",
     body: JSON.stringify(body),
   });
+}
+
+const postJson = (path: string, body: unknown) => send("POST", path, body);
+
+function get(path: string): Promise<Response> {
+  return fetch(`${BASE}${path}`, { credentials: "include" });
 }
 
 function base64ToBlob(b64: string, type: string): Blob {
@@ -150,41 +204,47 @@ function base64ToBlob(b64: string, type: string): Blob {
 }
 
 // ---------------------------------------------------------------------------
-// API
+// 状態・キャラクター・声の設定
 // ---------------------------------------------------------------------------
-export const getVoiceHealth = async (): Promise<VoiceHealth> => {
-  const res = await fetch(`${BASE}/health`, { credentials: "include" });
-  return parseJson<VoiceHealth>(res);
-};
+export const getVoiceHealth = async (): Promise<VoiceHealth> => parseJson<VoiceHealth>(await get("/health"));
 
-export const getSpeakers = async (): Promise<SpeakerStyle[]> => {
-  const res = await fetch(`${BASE}/speakers`, { credentials: "include" });
-  const data = await parseJson<{ speakers: SpeakerStyle[] }>(res);
-  return data.speakers;
-};
+export const getCharacter = async (): Promise<CharacterInfo> =>
+  (await parseJson<{ character: CharacterInfo }>(await get("/character"))).character;
 
+export const getSpeakers = async (engine: EngineId): Promise<SpeakerStyle[]> =>
+  (await parseJson<{ speakers: SpeakerStyle[] }>(await get(`/speakers?engine=${engine}`))).speakers;
+
+export const getVoiceProfile = async (): Promise<VoiceProfile> =>
+  (await parseJson<{ profile: VoiceProfile }>(await get("/voice-profile"))).profile;
+
+export const saveVoiceProfile = async (profile: VoiceProfile): Promise<VoiceProfile> =>
+  (await parseJson<{ profile: VoiceProfile }>(await send("PUT", "/voice-profile", profile))).profile;
+
+/** プロファイルと感情から、実際に話す声を決める */
+export function voiceFor(profile: VoiceProfile, emotion: Emotion = "normal"): VoiceSpec {
+  return {
+    engine: profile.engine,
+    speaker: profile.emotion_speakers[emotion] ?? profile.speaker,
+    params: profile.params,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// TTS
+// ---------------------------------------------------------------------------
 /** 読み方を決める処理: テキスト → AudioQuery */
-export const createQuery = async (
-  text: string, speaker: number, normalize: boolean, params?: QueryParams,
-): Promise<QueryResult> => {
-  const res = await postJson("/tts/query", { text, speaker, normalize, params });
-  return parseJson<QueryResult>(res);
-};
+export const createQuery = async (text: string, voice: VoiceSpec, normalize: boolean): Promise<QueryResult> =>
+  parseJson<QueryResult>(await postJson("/tts/query", { text, normalize, ...voice }));
 
 /** アクセント位置の変更後に音高・音素長を再計算 */
-export const recalcMoraData = async (
-  accentPhrases: AccentPhrase[], speaker: number,
-): Promise<AccentPhrase[]> => {
-  const res = await postJson("/tts/mora-data", { accent_phrases: accentPhrases, speaker });
-  const data = await parseJson<{ accent_phrases: AccentPhrase[] }>(res);
-  return data.accent_phrases;
+export const recalcMoraData = async (accentPhrases: AccentPhrase[], voice: VoiceSpec): Promise<AccentPhrase[]> => {
+  const res = await postJson("/tts/mora-data", { accent_phrases: accentPhrases, engine: voice.engine, speaker: voice.speaker });
+  return (await parseJson<{ accent_phrases: AccentPhrase[] }>(res)).accent_phrases;
 };
 
 /** 声の波形を作る処理: AudioQuery → WAV */
-export const synthesize = async (
-  query: AudioQuery, speaker: number,
-): Promise<{ audio: Blob; elapsedMs: number }> => {
-  const res = await postJson("/tts/synthesize", { query, speaker });
+export const synthesize = async (query: AudioQuery, voice: VoiceSpec): Promise<{ audio: Blob; elapsedMs: number }> => {
+  const res = await postJson("/tts/synthesize", { query, engine: voice.engine, speaker: voice.speaker });
   if (!res.ok) {
     await parseJson(res); // エラーメッセージを投げる
   }
@@ -195,11 +255,10 @@ export const synthesize = async (
 };
 
 /** テキスト → AudioQuery + WAV を一度に取得 (会話用) */
-export const speak = async (
-  text: string, speaker: number, params?: QueryParams,
-): Promise<SpeakResult> => {
-  const res = await postJson("/tts/speak", { text, speaker, normalize: true, params });
-  const data = await parseJson<Omit<SpeakResult, "audio"> & { audio_base64: string }>(res);
+export const speak = async (text: string, voice: VoiceSpec): Promise<SpeakResult> => {
+  const data = await parseJson<Omit<SpeakResult, "audio"> & { audio_base64: string }>(
+    await postJson("/tts/speak", { text, normalize: true, ...voice }),
+  );
   return {
     normalized_text: data.normalized_text,
     applied_rules: data.applied_rules,
@@ -209,6 +268,9 @@ export const speak = async (
   };
 };
 
+// ---------------------------------------------------------------------------
+// ASR・会話
+// ---------------------------------------------------------------------------
 export const transcribe = async (
   audio: Blob,
   options: { language?: "ja" | "en" | "auto"; initialPrompt?: string; vadFilter?: boolean } = {},
@@ -227,27 +289,20 @@ export const transcribe = async (
   return parseJson<AsrResult>(res);
 };
 
-export const chatReply = async (
-  message: string, history: ChatTurn[],
-): Promise<ChatReply> => {
-  const res = await postJson("/chat/reply", { message, history });
-  return parseJson<ChatReply>(res);
-};
+export const chatReply = async (message: string, history: ChatTurn[]): Promise<ChatReply> =>
+  parseJson<ChatReply>(await postJson("/chat/reply", { message, history }));
 
-export const listDictWords = async (): Promise<DictWord[]> => {
-  const res = await fetch(`${BASE}/dict`, { credentials: "include" });
-  const data = await parseJson<{ words: DictWord[] }>(res);
-  return data.words;
-};
+// ---------------------------------------------------------------------------
+// ユーザー辞書 (エンジンごとに別)
+// ---------------------------------------------------------------------------
+export const listDictWords = async (engine: EngineId): Promise<DictWord[]> =>
+  (await parseJson<{ words: DictWord[] }>(await get(`/dict?engine=${engine}`))).words;
 
-export const addDictWord = async (word: Omit<DictWord, "uuid">): Promise<string> => {
-  const res = await postJson("/dict", word);
-  const data = await parseJson<{ uuid: string }>(res);
-  return data.uuid;
-};
+export const addDictWord = async (engine: EngineId, word: Omit<DictWord, "uuid">): Promise<string> =>
+  (await parseJson<{ uuid: string }>(await postJson("/dict", { ...word, engine }))).uuid;
 
-export const deleteDictWord = async (uuid: string): Promise<void> => {
-  const res = await fetch(`${BASE}/dict/${encodeURIComponent(uuid)}`, {
+export const deleteDictWord = async (engine: EngineId, uuid: string): Promise<void> => {
+  const res = await fetch(`${BASE}/dict/${encodeURIComponent(uuid)}?engine=${engine}`, {
     method: "DELETE",
     credentials: "include",
   });

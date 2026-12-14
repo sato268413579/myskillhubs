@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { DictWord, addDictWord, createQuery, deleteDictWord, listDictWords } from "../../services/voiceService";
+import { DictWord, VoiceSpec, addDictWord, createQuery, deleteDictWord, listDictWords } from "../../services/voiceService";
 
 interface Props {
-  speaker: number;
+  voice: VoiceSpec;
 }
 
 const WORD_TYPES = [
@@ -17,7 +17,7 @@ const WORD_TYPES = [
  * ユーザー辞書。キャラクター名・作品固有の用語・スラングの読みを登録する。
  * 実案件でも「辞書のメンテナンス」は運用作業として残り続ける。
  */
-const DictTab: React.FC<Props> = ({ speaker }) => {
+const DictTab: React.FC<Props> = ({ voice }) => {
   const [words, setWords] = useState<DictWord[]>([]);
   const [surface, setSurface] = useState("推し活");
   const [pronunciation, setPronunciation] = useState("オシカツ");
@@ -30,11 +30,11 @@ const DictTab: React.FC<Props> = ({ speaker }) => {
 
   const reload = useCallback(async () => {
     try {
-      setWords(await listDictWords());
+      setWords(await listDictWords(voice.engine));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
-  }, []);
+  }, [voice.engine]);
 
   useEffect(() => {
     reload();
@@ -53,22 +53,22 @@ const DictTab: React.FC<Props> = ({ speaker }) => {
   };
 
   const checkReading = () => guard(async () => {
-    const res = await createQuery(surface, speaker, false);
+    const res = await createQuery(surface, voice, false);
     setPreview(res.query.kana ?? "");
   });
 
   const add = (e: React.FormEvent) => {
     e.preventDefault();
     guard(async () => {
-      await addDictWord({ surface, pronunciation, accent_type: accentType, word_type: wordType, priority });
+      await addDictWord(voice.engine, { surface, pronunciation, accent_type: accentType, word_type: wordType, priority });
       await reload();
-      const res = await createQuery(surface, speaker, false);
+      const res = await createQuery(surface, voice, false);
       setPreview(res.query.kana ?? "");
     });
   };
 
   const remove = (uuid: string) => guard(async () => {
-    await deleteDictWord(uuid);
+    await deleteDictWord(voice.engine, uuid);
     await reload();
   });
 

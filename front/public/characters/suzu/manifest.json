@@ -1,0 +1,6 @@
+{
+  "image": "standing.png",
+  "view": { "top": 0, "bottom": 0.55 },
+  "mouth": { "x": 0.41, "y": 0.2, "width": 0.045, "skin": "#f6e3df", "lip": "#a85a64", "angle": 0 },
+  "blush": { "left": { "x": 0.35, "y": 0.185 }, "right": { "x": 0.48, "y": 0.185 }, "size": 0.06 }
+}

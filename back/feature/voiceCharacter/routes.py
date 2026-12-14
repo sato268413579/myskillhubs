@@ -1,11 +1,15 @@
 """
 キャラクター音声対話 (TTS / ASR) API
 
-ブラウザ → Flask(api) → VOICEVOX ENGINE / ASR サービス の順に中継する。
+ブラウザ → Flask(api) → 音声合成エンジン / ASR サービス の順に中継する。
 中継にすることで
   - 既存のログイン (Flask-Login) をそのまま使える
-  - VOICEVOX / ASR のポートをブラウザに公開しなくてよい
+  - エンジンや ASR のポートをブラウザに公開しなくてよい
   - 入力サイズや値の範囲をここで検証できる
+
+音声合成エンジンは VOICEVOX 互換 API を持つものを複数登録できる。
+  - voicevox : VOICEVOX ENGINE (常に有効)
+  - aivis    : AivisSpeech Engine (AIVIS_URL を設定したときだけ有効。ローカル用)
 
 TTS は VOICEVOX の 2 段階 API をそのまま見せる構成にしている。
   1. /audio_query : テキスト → 読み・アクセント・音高・音素長 (AudioQuery)   ← 「読み方を決める処理」
@@ -23,12 +27,21 @@ import requests
 from flask import Blueprint, Response, jsonify, request
 from flask_login import login_required
 
-from .character import CHARACTER, generate_reply
+from . import voice_profile
+from .character import CHARACTER, EMOTIONS, generate_reply
 from .text_normalizer import normalize_text
 
 voice_character_bp = Blueprint("voiceCharacter", __name__, url_prefix="/api/voice")
 
-VOICEVOX_URL = os.getenv("VOICEVOX_URL", "http://voicevox:50021").rstrip("/")
+ENGINES: Dict[str, Dict[str, str]] = {
+    "voicevox": {
+        "label": "VOICEVOX",
+        "url": os.getenv("VOICEVOX_URL", "http://voicevox:50021").rstrip("/"),
+    },
+}
+if os.getenv("AIVIS_URL"):
+    ENGINES["aivis"] = {"label": "AivisSpeech", "url": os.environ["AIVIS_URL"].rstrip("/")}
+
 ASR_URL = os.getenv("ASR_URL", "http://asr:8000").rstrip("/")
 TTS_TIMEOUT = float(os.getenv("VOICEVOX_TIMEOUT_SEC", "60"))
 ASR_TIMEOUT = float(os.getenv("ASR_TIMEOUT_SEC", "300"))
@@ -39,16 +52,7 @@ MAX_ACCENT_PHRASES = 200
 UUID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
 KATAKANA_RE = re.compile(r"^[ァ-ヴー]+$")
 WORD_TYPES = {"PROPER_NOUN", "COMMON_NOUN", "VERB", "ADJECTIVE", "SUFFIX"}
-
-# AudioQuery の全体パラメーターと許容範囲 (VOICEVOX エディターの UI 範囲に準拠)
-QUERY_PARAM_RANGES = {
-    "speedScale": (0.5, 2.0),
-    "pitchScale": (-0.15, 0.15),
-    "intonationScale": (0.0, 2.0),
-    "volumeScale": (0.0, 2.0),
-    "prePhonemeLength": (0.0, 1.5),
-    "postPhonemeLength": (0.0, 1.5),
-}
+QUERY_PARAM_RANGES = voice_profile.PARAM_RANGES
 SAMPLING_RATES = {24000, 44100, 48000}
 
 
@@ -67,8 +71,7 @@ def _handle_voice_error(err: VoiceApiError):
 # ---------------------------------------------------------------------------
 # 上流サービスとの通信
 # ---------------------------------------------------------------------------
-def _call(method: str, base: str, path: str, timeout: float, **kwargs) -> requests.Response:
-    service = "VOICEVOX" if base == VOICEVOX_URL else "ASR"
+def _call(method: str, service: str, base: str, path: str, timeout: float, **kwargs) -> requests.Response:
     try:
         res = requests.request(method, f"{base}{path}", timeout=timeout, **kwargs)
     except requests.exceptions.Timeout:
@@ -82,13 +85,25 @@ def _call(method: str, base: str, path: str, timeout: float, **kwargs) -> reques
             detail = body.get("detail", detail) if isinstance(body, dict) else detail
         except ValueError:
             pass
-        status = 400 if res.status_code in (400, 413, 422) else 502
+        status = 400 if res.status_code in (400, 404, 413, 422) else 502
         raise VoiceApiError(f"{service} エラー ({res.status_code}): {detail}", status)
     return res
 
 
-def _vv(method: str, path: str, **kwargs) -> requests.Response:
-    return _call(method, VOICEVOX_URL, path, TTS_TIMEOUT, **kwargs)
+def _engine_name(value: Any) -> str:
+    name = str(value or "voicevox")
+    if name not in ENGINES:
+        raise VoiceApiError(f"engine は {sorted(ENGINES)} のいずれかです (AivisSpeech は AIVIS_URL の設定が必要)", 400)
+    return name
+
+
+def _tts(engine: str, method: str, path: str, timeout: float = TTS_TIMEOUT, **kwargs) -> requests.Response:
+    info = ENGINES[engine]
+    return _call(method, info["label"], info["url"], path, timeout, **kwargs)
+
+
+def _asr(method: str, path: str, timeout: float = ASR_TIMEOUT, **kwargs) -> requests.Response:
+    return _call(method, "ASR", ASR_URL, path, timeout, **kwargs)
 
 
 # ---------------------------------------------------------------------------
@@ -106,7 +121,7 @@ def _speaker(body: Dict[str, Any]) -> int:
         speaker = int(body.get("speaker", 3))
     except (TypeError, ValueError):
         raise VoiceApiError("speaker は整数で指定してください", 400)
-    if not 0 <= speaker <= 100000:
+    if not 0 <= speaker <= 2**32:
         raise VoiceApiError("speaker の値が不正です", 400)
     return speaker
 
@@ -160,38 +175,55 @@ def _prepare_text(body: Dict[str, Any]):
     return raw, text, applied
 
 
-def _audio_query(text: str, speaker: int) -> Dict[str, Any]:
-    return _vv("POST", "/audio_query", params={"text": text, "speaker": speaker}).json()
+def _audio_query(engine: str, text: str, speaker: int) -> Dict[str, Any]:
+    return _tts(engine, "POST", "/audio_query", params={"text": text, "speaker": speaker}).json()
 
 
-def _synthesis(query: Dict[str, Any], speaker: int) -> bytes:
-    return _vv("POST", "/synthesis", params={"speaker": speaker}, json=query).content
+def _synthesis(engine: str, query: Dict[str, Any], speaker: int) -> bytes:
+    return _tts(engine, "POST", "/synthesis", params={"speaker": speaker}, json=query).content
 
 
 # ---------------------------------------------------------------------------
-# 状態確認・話者
+# 状態確認・キャラクター・話者
 # ---------------------------------------------------------------------------
 @voice_character_bp.route("/health", methods=["GET"])
 @login_required
 def health():
-    result: Dict[str, Any] = {"success": True, "character": CHARACTER}
+    result: Dict[str, Any] = {"success": True, "character": CHARACTER, "engines": {}}
+    for name, info in ENGINES.items():
+        try:
+            version = _tts(name, "GET", "/version", 3).json()
+            result["engines"][name] = {"ok": True, "label": info["label"], "version": version}
+        except VoiceApiError as err:
+            result["engines"][name] = {"ok": False, "label": info["label"], "error": err.message}
+    # 旧画面との互換用
+    result["voicevox"] = result["engines"]["voicevox"]
     try:
-        result["voicevox"] = {"ok": True, "version": _call("GET", VOICEVOX_URL, "/version", 3).json()}
-    except VoiceApiError as err:
-        result["voicevox"] = {"ok": False, "error": err.message}
-    try:
-        result["asr"] = {"ok": True, **_call("GET", ASR_URL, "/health", 3).json()}
+        result["asr"] = {"ok": True, **_asr("GET", "/health", 3).json()}
     except VoiceApiError as err:
         result["asr"] = {"ok": False, "error": err.message}
     result["llm"] = {"enabled": bool(os.getenv("GEMINI_API_KEY"))}
     return jsonify(result)
 
 
+@voice_character_bp.route("/character", methods=["GET"])
+@login_required
+def character():
+    return jsonify({"success": True, "character": CHARACTER, "emotions": list(EMOTIONS)})
+
+
+@voice_character_bp.route("/engines", methods=["GET"])
+@login_required
+def engines():
+    return jsonify({"success": True, "engines": [{"id": k, "label": v["label"]} for k, v in ENGINES.items()]})
+
+
 @voice_character_bp.route("/speakers", methods=["GET"])
 @login_required
 def speakers():
+    engine = _engine_name(request.args.get("engine"))
     styles: List[Dict[str, Any]] = []
-    for speaker in _vv("GET", "/speakers").json():
+    for speaker in _tts(engine, "GET", "/speakers").json():
         for style in speaker.get("styles", []):
             # 歌唱用スタイルなどは除外し、読み上げ (talk) だけを返す
             if style.get("type", "talk") != "talk":
@@ -202,7 +234,34 @@ def speakers():
                 "style_name": style["name"],
                 "speaker_uuid": speaker.get("speaker_uuid"),
             })
-    return jsonify({"success": True, "speakers": styles})
+    return jsonify({"success": True, "engine": engine, "speakers": styles})
+
+
+# ---------------------------------------------------------------------------
+# 声の設定 (ボイスプロファイル)
+# ---------------------------------------------------------------------------
+@voice_character_bp.route("/voice-profile", methods=["GET"])
+@login_required
+def get_voice_profile():
+    profile = voice_profile.load()
+    if profile["engine"] not in ENGINES:
+        # ローカルで AivisSpeech を選んで保存したあと、AivisSpeech の無い環境で開いた場合
+        profile = {**profile, "engine": "voicevox", "speaker": voice_profile.DEFAULT_PROFILE["speaker"], "emotion_speakers": {}}
+    return jsonify({"success": True, "profile": profile})
+
+
+@voice_character_bp.route("/voice-profile", methods=["PUT"])
+@login_required
+def put_voice_profile():
+    try:
+        profile = voice_profile.validate(_json_body(), ENGINES.keys(), EMOTIONS)
+    except voice_profile.ProfileError as err:
+        raise VoiceApiError(str(err), 400)
+    try:
+        voice_profile.save(profile)
+    except OSError as err:
+        raise VoiceApiError(f"声の設定を保存できませんでした: {err}", 500)
+    return jsonify({"success": True, "profile": profile})
 
 
 # ---------------------------------------------------------------------------
@@ -213,10 +272,11 @@ def speakers():
 def tts_query():
     """テキスト → AudioQuery (アクセント句・モーラ・音高・音素長)"""
     body = _json_body()
+    engine = _engine_name(body.get("engine"))
     speaker = _speaker(body)
     raw, text, applied = _prepare_text(body)
     started = time.perf_counter()
-    query = _apply_params(_audio_query(text, speaker), body.get("params"))
+    query = _apply_params(_audio_query(engine, text, speaker), body.get("params"))
     return jsonify({
         "success": True,
         "input_text": raw,
@@ -232,6 +292,7 @@ def tts_query():
 def tts_mora_data():
     """アクセント位置を変えたアクセント句から、音高と音素長を再計算する"""
     body = _json_body()
+    engine = _engine_name(body.get("engine"))
     speaker = _speaker(body)
     phrases = body.get("accent_phrases")
     if not isinstance(phrases, list) or not phrases or len(phrases) > MAX_ACCENT_PHRASES:
@@ -243,7 +304,7 @@ def tts_mora_data():
         accent = phrase.get("accent")
         if not isinstance(accent, int) or not 1 <= accent <= len(moras):
             raise VoiceApiError("accent は 1 〜 モーラ数 の整数で指定してください", 400)
-    updated = _vv("POST", "/mora_data", params={"speaker": speaker}, json=phrases).json()
+    updated = _tts(engine, "POST", "/mora_data", params={"speaker": speaker}, json=phrases).json()
     return jsonify({"success": True, "accent_phrases": updated})
 
 
@@ -255,10 +316,11 @@ def tts_mora_data():
 def tts_synthesize():
     """AudioQuery → WAV。編集済みの AudioQuery をそのまま渡せる"""
     body = _json_body()
+    engine = _engine_name(body.get("engine"))
     speaker = _speaker(body)
     query = _apply_params(_validate_query(body.get("query")), body.get("params"))
     started = time.perf_counter()
-    wav = _synthesis(query, speaker)
+    wav = _synthesis(engine, query, speaker)
     elapsed = round((time.perf_counter() - started) * 1000)
     return Response(wav, mimetype="audio/wav", headers={
         "X-Synthesis-Ms": str(elapsed),
@@ -272,13 +334,14 @@ def tts_synthesize():
 def tts_speak():
     """テキスト → (AudioQuery, WAV) を 1 回で返す。会話用"""
     body = _json_body()
+    engine = _engine_name(body.get("engine"))
     speaker = _speaker(body)
     raw, text, applied = _prepare_text(body)
 
     t0 = time.perf_counter()
-    query = _apply_params(_audio_query(text, speaker), body.get("params"))
+    query = _apply_params(_audio_query(engine, text, speaker), body.get("params"))
     t1 = time.perf_counter()
-    wav = _synthesis(query, speaker)
+    wav = _synthesis(engine, query, speaker)
     t2 = time.perf_counter()
 
     return jsonify({
@@ -301,7 +364,8 @@ def tts_speak():
 @voice_character_bp.route("/dict", methods=["GET"])
 @login_required
 def dict_list():
-    words = _vv("GET", "/user_dict").json()
+    engine = _engine_name(request.args.get("engine"))
+    words = _tts(engine, "GET", "/user_dict").json()
     items = [{"uuid": uuid, **word} for uuid, word in words.items()]
     return jsonify({"success": True, "words": items})
 
@@ -310,6 +374,7 @@ def dict_list():
 @login_required
 def dict_add():
     body = _json_body()
+    engine = _engine_name(body.get("engine"))
     surface = _text(body, "surface")
     pronunciation = str(body.get("pronunciation", "")).strip()
     if not KATAKANA_RE.match(pronunciation):
@@ -325,7 +390,7 @@ def dict_add():
     if word_type not in WORD_TYPES:
         raise VoiceApiError("word_type が不正です", 400)
 
-    uuid = _vv("POST", "/user_dict_word", params={
+    uuid = _tts(engine, "POST", "/user_dict_word", params={
         "surface": surface,
         "pronunciation": pronunciation,
         "accent_type": accent_type,
@@ -338,9 +403,10 @@ def dict_add():
 @voice_character_bp.route("/dict/<word_uuid>", methods=["DELETE"])
 @login_required
 def dict_delete(word_uuid: str):
+    engine = _engine_name(request.args.get("engine"))
     if not UUID_RE.match(word_uuid):
         raise VoiceApiError("uuid が不正です", 400)
-    _vv("DELETE", f"/user_dict_word/{word_uuid}")
+    _tts(engine, "DELETE", f"/user_dict_word/{word_uuid}")
     return jsonify({"success": True})
 
 
@@ -363,8 +429,8 @@ def asr_transcribe():
     initial_prompt = request.form.get("initial_prompt", "")[:200]
 
     started = time.perf_counter()
-    res = _call(
-        "POST", ASR_URL, "/transcribe", ASR_TIMEOUT,
+    res = _asr(
+        "POST", "/transcribe",
         data={"language": language, "vad_filter": str(vad_filter).lower(), "initial_prompt": initial_prompt},
         files={"file": (audio.filename or "audio.webm", audio.stream, audio.mimetype or "application/octet-stream")},
     )
@@ -387,10 +453,11 @@ def chat_reply():
     history = [h for h in history if isinstance(h, dict)][-10:]
 
     started = time.perf_counter()
-    reply, source = generate_reply(message, history)
+    reply, emotion, source = generate_reply(message, history)
     return jsonify({
         "success": True,
         "reply": reply,
+        "emotion": emotion,
         "source": source,
         "elapsed_ms": round((time.perf_counter() - started) * 1000),
     })

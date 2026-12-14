@@ -3,11 +3,11 @@ import AccentEditor from "./AccentEditor";
 import WaveformView from "./WaveformView";
 import { buildTimeline } from "./lipsync";
 import {
-  AppliedRule, AudioQuery, QueryParams, createQuery, recalcMoraData, synthesize,
+  AppliedRule, AudioQuery, QueryParams, VoiceSpec, createQuery, recalcMoraData, synthesize,
 } from "../../services/voiceService";
 
 interface Props {
-  speaker: number;
+  voice: VoiceSpec;
 }
 
 // 読み間違いが起きやすい例文
@@ -34,7 +34,7 @@ const PARAM_DEFS: { key: keyof QueryParams; label: string; min: number; max: num
  *   ステップ 1: 読み方を決める処理 (テキスト解析) … /audio_query
  *   ステップ 2: 声の波形を作る処理 (音響モデル + ボコーダー) … /synthesis
  */
-const TtsLabTab: React.FC<Props> = ({ speaker }) => {
+const TtsLabTab: React.FC<Props> = ({ voice }) => {
   const [text, setText] = useState(SAMPLES[0]);
   const [normalize, setNormalize] = useState(true);
   const [query, setQuery] = useState<AudioQuery | null>(null);
@@ -67,7 +67,7 @@ const TtsLabTab: React.FC<Props> = ({ speaker }) => {
   };
 
   const analyze = () => guard(async () => {
-    const res = await createQuery(text, speaker, normalize);
+    const res = await createQuery(text, voice, normalize);
     setQuery(res.query);
     setNormalizedText(res.normalized_text);
     setRules(res.applied_rules);
@@ -77,7 +77,7 @@ const TtsLabTab: React.FC<Props> = ({ speaker }) => {
 
   const generate = () => guard(async () => {
     if (!query) return;
-    const res = await synthesize(query, speaker);
+    const res = await synthesize(query, voice);
     setTimings((t) => ({ ...t, synthesis: res.elapsedMs }));
     setAudioBlob(res.audio);
   });
@@ -85,7 +85,7 @@ const TtsLabTab: React.FC<Props> = ({ speaker }) => {
   const changeAccent = (phraseIndex: number, accent: number) => guard(async () => {
     if (!query) return;
     const phrases = query.accent_phrases.map((p, i) => (i === phraseIndex ? { ...p, accent } : p));
-    const updated = await recalcMoraData(phrases, speaker);
+    const updated = await recalcMoraData(phrases, voice);
     setQuery({ ...query, accent_phrases: updated });
     setAudioBlob(null);
   });

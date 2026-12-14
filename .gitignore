@@ -2,3 +2,10 @@
 ./front/node_modules
 # SSL 証明書・秘密鍵はコミットしない
 front/nginx/certs/
+# キャラクター画像は公開リポジトリに含めない (サーバーには手動で配置する)。manifest.json と README は管理する
+front/public/characters/*/*.png
+front/public/characters/*/*.jpg
+front/public/characters/*/*.jpeg
+front/public/characters/*/*.webp
+# 画面で保存した声の設定
+back/data/
