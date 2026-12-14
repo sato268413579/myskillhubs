@@ -30,8 +30,34 @@ services:
       - "5000:5000"
     depends_on:
       - db
+      - voicevox
+      - asr
     env_file:
       - ./.env
+    environment:
+      # キャラクター音声対話 (feature/voiceCharacter) の接続先
+      VOICEVOX_URL: "http://voicevox:50021"
+      ASR_URL: "http://asr:8000"
+
+  # 音声合成 (TTS)。api コンテナからだけ使うので ports は公開しない
+  voicevox:
+    image: voicevox/voicevox_engine:cpu-latest
+    container_name: voicevox
+
+  # 音声認識 (ASR)。api コンテナからだけ使うので ports は公開しない
+  asr:
+    container_name: asr
+    build:
+      context: ./voice/asr/
+      dockerfile: ./Dockerfile
+    volumes:
+      # ダウンロードした Whisper モデルを永続化
+      - asr_models:/models
+    environment:
+      WHISPER_MODEL: "${WHISPER_MODEL:-small}"
+      WHISPER_DEVICE: "cpu"
+      WHISPER_COMPUTE_TYPE: "int8"
+      WHISPER_PRELOAD: "true"
 
   db:
     image: mysql:8.0
@@ -51,3 +77,4 @@ services:
 
 volumes:
   db_data:
+  asr_models:

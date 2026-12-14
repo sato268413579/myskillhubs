@@ -1,2 +1,4 @@
 .env
 ./front/node_modules
+# SSL 証明書・秘密鍵はコミットしない
+front/nginx/certs/
