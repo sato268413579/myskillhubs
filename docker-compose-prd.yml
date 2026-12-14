@@ -8,10 +8,20 @@ services:
       args:
         # ビルド時に画面へ埋め込む API の宛先。front/.env より優先される
         REACT_APP_API_URL: "https://dev.myskillhubs.com/api"
+    # ソースをマウントし、起動のたびにビルドしてから配信する
+    # (コード変更後は `docker compose -f docker-compose-prd.yml restart front` で反映。ビルド中の数分は画面が表示されない)
+    command: sh -c "npm run build && serve -s build -l 3000"
     ports:
       - "3000:3000"
+    volumes:
+      - ./front/:/app
+      # node_modules はイメージ内で npm install したものを使う (マウントで隠さない)
+      - /app/node_modules
     env_file:
       - ./.env
+    environment:
+      # ルートの .env に開発用の値があっても、こちらが優先される
+      REACT_APP_API_URL: "https://dev.myskillhubs.com/api"
   nginx:
     image: nginx:latest
     container_name: front_nginx
@@ -35,6 +45,9 @@ services:
       - db
       - voicevox
       - asr
+    volumes:
+      # ソースをマウント。--reload によりファイル変更で自動再起動する
+      - ./back/:/app
     env_file:
       - ./.env
     environment:
@@ -56,7 +69,10 @@ services:
       context: ./voice/asr/
       dockerfile: ./Dockerfile
     mem_limit: 1500m
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
     volumes:
+      # ソースをマウント。--reload によりファイル変更で自動再起動する
+      - ./voice/asr/app:/app/app
       # ダウンロードした Whisper モデルを永続化
       - asr_models:/models
     environment:
