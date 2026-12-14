@@ -362,6 +362,10 @@ INSERT INTO user_services (user_id, service_id, is_enabled)
 SELECT u.id, '3d', TRUE FROM users u
 WHERE NOT EXISTS (SELECT 1 FROM user_services WHERE user_id = u.id AND service_id = '3d');
 
+INSERT INTO user_services (user_id, service_id, is_enabled)
+SELECT u.id, 'voice-character', TRUE FROM users u
+WHERE NOT EXISTS (SELECT 1 FROM user_services WHERE user_id = u.id AND service_id = 'voice-character');
+
 SELECT '✅ Step 3: User services tables created' AS status;
 
 -- ============================================================================

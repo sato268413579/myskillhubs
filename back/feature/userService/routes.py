@@ -49,6 +49,14 @@ AVAILABLE_SERVICES = {
         'icon': '🎨',
         'path': '/service/3d',
         'tags': ['革新', '新規']
+    },
+    'voice-character': {
+        'id': 'voice-character',
+        'name': 'キャラクター音声対話',
+        'description': '音声合成(TTS)と音声認識(ASR)で2次元キャラクターと会話。読み・アクセント・波形も確認できます',
+        'icon': '🎙',
+        'path': '/service/voice-character',
+        'tags': ['TTS', 'ASR', 'VOICEVOX', 'Whisper']
     }
 }
 

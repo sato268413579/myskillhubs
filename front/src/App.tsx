@@ -10,6 +10,7 @@ import Menu3D from "./pages/3DUXPractice";
 import ConstructionSchedule from "./pages/ConstructionSchedule";
 import GanttChart from "./pages/GanttChart";
 import ServiceSettings from "./pages/ServiceSettings";
+import VoiceCharacter from "./pages/VoiceCharacter";
 
 const sampleMenus = [
   { name: "Dashboard", content: '', x: 10, y: 0, z: 0 },
@@ -37,6 +38,7 @@ const App: React.FC = () => {
       <Route path="/service/construction-schedule" element={loggedIn ? <ConstructionSchedule /> : <Navigate to="/login" />} />
       <Route path="/service/construction-schedule/:projectId" element={loggedIn ? <GanttChart /> : <Navigate to="/login" />} />
       <Route path="/service/settings" element={loggedIn ? <ServiceSettings /> : <Navigate to="/login" />} />
+      <Route path="/service/voice-character" element={loggedIn ? <VoiceCharacter /> : <Navigate to="/login" />} />
     </Routes>
   );
 };
