@@ -1,0 +1,3 @@
+# ホストの node_modules / build をイメージに持ち込まない (イメージ内で npm install / build する)
+node_modules
+build
