@@ -66,7 +66,17 @@ docker compose up -d --build
 | `asr` | `./voice/asr/app:/app/app` | ASR のコードを編集すると uvicorn `--reload` で再起動 |
 | `asr` | `asr_models:/models`（named volume） | ダウンロードしたモデルを残し、作り直しても再ダウンロードしない |
 
-VOICEVOX は公式イメージをそのまま使っているため、コードのマウントはありません。ユーザー辞書はコンテナ内に保存されるので、`docker compose restart` では残り、`docker compose down` でコンテナを消すと消えます。
+VOICEVOX は公式イメージをそのまま使っているため、コードのマウントはありません。
+
+本番用の `docker-compose-prd.yml` でも `front` / `api` / `asr` のソースをマウントしています。`git pull` 後の反映方法は次のとおりです。
+
+| 変更した場所 | 反映方法 |
+| --- | --- |
+| `back/` | 自動（Flask の `--reload`） |
+| `voice/asr/app/` | 自動（uvicorn の `--reload`） |
+| `front/src/` など | `docker compose -f docker-compose-prd.yml restart front`（起動時にビルドするため、数分間は画面が表示されない） |
+| `front/nginx/conf.d/` | `docker compose -f docker-compose-prd.yml restart nginx` |
+| `requirements.txt` / `package.json` / Dockerfile | `docker compose -f docker-compose-prd.yml up -d --build -V` |ユーザー辞書はコンテナ内に保存されるので、`docker compose restart` では残り、`docker compose down` でコンテナを消すと消えます。
 
 ### 既存の DB で使う場合
 
