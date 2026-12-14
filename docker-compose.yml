@@ -32,11 +32,45 @@ services:
       - "5000:5000"
     depends_on:
       - db
+      - voicevox
+      - asr
     volumes:
       - ./back/:/app
       - .env:/app/.env
     env_file:
       - ./.env
+    environment:
+      # キャラクター音声対話 (feature/voiceCharacter) の接続先
+      VOICEVOX_URL: "http://voicevox:50021"
+      ASR_URL: "http://asr:8000"
+
+  # 音声合成 (TTS) エンジン。公式 Docker イメージをそのまま使う
+  voicevox:
+    image: voicevox/voicevox_engine:cpu-latest
+    container_name: voicevox
+    ports:
+      # 学習用に http://localhost:50021/docs で API ドキュメントを見られるようにする
+      - "127.0.0.1:50021:50021"
+
+  # 音声認識 (ASR) サービス。faster-whisper を FastAPI で包んだ自作コンテナ
+  asr:
+    container_name: asr
+    build:
+      context: ./voice/asr/
+      dockerfile: ./Dockerfile
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    ports:
+      - "127.0.0.1:8001:8000"
+    volumes:
+      # ソースをマウントしてホットリロード
+      - ./voice/asr/app:/app/app
+      # ダウンロードした Whisper モデルを永続化 (コンテナを作り直しても再ダウンロードしない)
+      - asr_models:/models
+    environment:
+      WHISPER_MODEL: "${WHISPER_MODEL:-small}"
+      WHISPER_DEVICE: "cpu"
+      WHISPER_COMPUTE_TYPE: "int8"
+      WHISPER_PRELOAD: "true"
 
   db:
     image: mysql:8.0
@@ -56,3 +90,4 @@ services:
 
 volumes:
   db_data:
+  asr_models:
