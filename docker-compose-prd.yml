@@ -5,6 +5,9 @@ services:
     build:
       context: ./front/
       dockerfile: ./Dockerfile
+      args:
+        # ビルド時に画面へ埋め込む API の宛先。front/.env より優先される
+        REACT_APP_API_URL: "https://dev.myskillhubs.com/api"
     ports:
       - "3000:3000"
     env_file:
@@ -43,6 +46,8 @@ services:
   voicevox:
     image: voicevox/voicevox_engine:cpu-latest
     container_name: voicevox
+    # 上限を超えるとこのコンテナだけが強制終了され、サーバー全体は止まらない
+    mem_limit: 2g
 
   # 音声認識 (ASR)。api コンテナからだけ使うので ports は公開しない
   asr:
@@ -50,6 +55,7 @@ services:
     build:
       context: ./voice/asr/
       dockerfile: ./Dockerfile
+    mem_limit: 1500m
     volumes:
       # ダウンロードした Whisper モデルを永続化
       - asr_models:/models
